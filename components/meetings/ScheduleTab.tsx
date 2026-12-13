@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { CalendarPlus, Check, Clock, Users } from 'lucide-react';
 import { useHuddleStore } from '@/lib/store';
+import { scheduleMeeting } from '@/lib/api/meetings';
 import { formatLongDate, formatTime12h } from '@/lib/format';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -13,6 +14,9 @@ export function ScheduleTab() {
   const addEvent = useHuddleStore((s) => s.addEvent);
   const markFollowUpAdded = useHuddleStore((s) => s.markFollowUpAdded);
   const addToast = useHuddleStore((s) => s.addToast);
+  const isAuthenticated = useHuddleStore((s) => s.isAuthenticated);
+  const activeTeamId = useHuddleStore((s) => s.activeTeamId);
+  const hydrateFromBackend = useHuddleStore((s) => s.hydrateFromBackend);
 
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('2026-12-14');
@@ -29,11 +33,48 @@ export function ScheduleTab() {
     );
   };
 
-  const handleSchedule = (e: React.FormEvent) => {
+  const handleSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       addToast({ title: 'Enter a meeting title', variant: 'warning' });
       return;
+    }
+
+    if (isAuthenticated && activeTeamId) {
+      try {
+        const isoStart = new Date(`${date}T${time}:00`).toISOString();
+        const res = await scheduleMeeting({
+          team_id: activeTeamId,
+          title: title.trim(),
+          start_time: isoStart,
+          duration_minutes: parseInt(duration, 10),
+          include_entire_team: true,
+          confirm: true,
+        });
+        if (res.status === 'CONFLICT') {
+          addToast({
+            title: 'Scheduling conflict detected',
+            description: 'One or more participants are busy at that time.',
+            variant: 'warning',
+          });
+          return;
+        }
+        await hydrateFromBackend();
+        setTitle('');
+        addToast({
+          title: 'Meeting scheduled',
+          description: `${title.trim()} synced across team planners.`,
+          variant: 'success',
+        });
+        return;
+      } catch (err) {
+        addToast({
+          title: 'Failed to schedule meeting',
+          description: err instanceof Error ? err.message : 'Backend error',
+          variant: 'error',
+        });
+        return;
+      }
     }
 
     const [hh, mm] = time.split(':').map((v) => parseInt(v, 10));

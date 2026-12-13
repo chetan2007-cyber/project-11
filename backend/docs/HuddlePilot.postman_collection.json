@@ -1,0 +1,143 @@
+{
+  "info": {
+    "name": "HuddlePilot Backend API v1",
+    "_postman_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "description": "Complete Postman collection for HuddlePilot Backend API.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{access_token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        { "name": "Health Check", "request": { "method": "GET", "url": "{{base_url}}/api/v1/health" } },
+        { "name": "Readiness Check", "request": { "method": "GET", "url": "{{base_url}}/api/v1/ready" } }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register",
+          "event": [{ "listen": "test", "script": { "exec": ["var j = pm.response.json(); if (j.data && j.data.tokens) { pm.environment.set('access_token', j.data.tokens.access_token); pm.environment.set('refresh_token', j.data.tokens.refresh_token); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"full_name\": \"Rahul Sharma\",\n  \"email\": \"rahul@example.com\",\n  \"password\": \"StrongPassword123!\",\n  \"preferred_language\": \"en\",\n  \"timezone\": \"Asia/Kolkata\"\n}" },
+            "url": "{{base_url}}/api/v1/auth/register"
+          }
+        },
+        {
+          "name": "Login",
+          "event": [{ "listen": "test", "script": { "exec": ["var j = pm.response.json(); if (j.data && j.data.tokens) { pm.environment.set('access_token', j.data.tokens.access_token); pm.environment.set('refresh_token', j.data.tokens.refresh_token); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"rahul@example.com\",\n  \"password\": \"StrongPassword123!\"\n}" },
+            "url": "{{base_url}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Refresh Token",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}" },
+            "url": "{{base_url}}/api/v1/auth/refresh"
+          }
+        },
+        { "name": "Get Current User", "request": { "method": "GET", "url": "{{base_url}}/api/v1/auth/me" } }
+      ]
+    },
+    {
+      "name": "Teams",
+      "item": [
+        { "name": "List Teams", "request": { "method": "GET", "url": "{{base_url}}/api/v1/teams" } },
+        {
+          "name": "Create Team",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Engineering Squad\",\n  \"organization_name\": \"HuddlePilot\"\n}" },
+            "url": "{{base_url}}/api/v1/teams"
+          }
+        },
+        { "name": "List Team Members", "request": { "method": "GET", "url": "{{base_url}}/api/v1/teams/{{team_id}}/members" } }
+      ]
+    },
+    {
+      "name": "Meetings & Task Review",
+      "item": [
+        {
+          "name": "Create Meeting",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"team_id\": \"{{team_id}}\",\n  \"title\": \"Sprint Planning\",\n  \"meeting_type\": \"OFFLINE\",\n  \"source\": \"MANUAL_UPLOAD\",\n  \"language\": \"kn-en\"\n}" },
+            "url": "{{base_url}}/api/v1/meetings"
+          }
+        },
+        {
+          "name": "Record Consent",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"consent_status\": \"GRANTED\",\n  \"consent_method\": \"IN_APP\"\n}" },
+            "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/consent"
+          }
+        },
+        { "name": "Get Meeting Status", "request": { "method": "GET", "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/status" } },
+        { "name": "Get Transcript", "request": { "method": "GET", "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/transcript" } },
+        { "name": "Get Summary", "request": { "method": "GET", "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/summary" } },
+        { "name": "Get Presenter Brief", "request": { "method": "GET", "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/presenter-brief" } },
+        { "name": "List Review Tasks", "request": { "method": "GET", "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/tasks/review" } },
+        {
+          "name": "Confirm Tasks",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"task_ids\": [\"{{task_id}}\"]\n}" },
+            "url": "{{base_url}}/api/v1/meetings/{{meeting_id}}/tasks/confirm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Tasks & Planner",
+      "item": [
+        { "name": "List Tasks", "request": { "method": "GET", "url": "{{base_url}}/api/v1/tasks" } },
+        { "name": "Complete Task", "request": { "method": "POST", "url": "{{base_url}}/api/v1/tasks/{{task_id}}/complete" } },
+        { "name": "Daily Planner", "request": { "method": "GET", "url": "{{base_url}}/api/v1/planner/daily" } },
+        { "name": "Weekly Planner", "request": { "method": "GET", "url": "{{base_url}}/api/v1/planner/weekly" } },
+        { "name": "Availability", "request": { "method": "GET", "url": "{{base_url}}/api/v1/planner/availability" } }
+      ]
+    },
+    {
+      "name": "Voice & Notifications",
+      "item": [
+        {
+          "name": "Hey Pilot Command (English)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"text\": \"Hey Pilot, what are my tasks today?\"\n}" },
+            "url": "{{base_url}}/api/v1/voice/command"
+          }
+        },
+        {
+          "name": "Hey Pilot Command (Kannada)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"text\": \"Hey Pilot, ಇವತ್ತು ನನಗೆ ಯಾವ ಕೆಲಸಗಳಿವೆ?\"\n}" },
+            "url": "{{base_url}}/api/v1/voice/command"
+          }
+        },
+        { "name": "List Notifications", "request": { "method": "GET", "url": "{{base_url}}/api/v1/notifications" } }
+      ]
+    }
+  ]
+}

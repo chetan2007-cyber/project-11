@@ -8,6 +8,7 @@ import {
   syncDeadlinesToCalendar,
   syncGoogleSheetTracker,
 } from '@/lib/mock-api';
+import { getGoogleConnectUrl } from '@/lib/api/notifications';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 
@@ -45,14 +46,33 @@ export function IntegrationsTab() {
 
   const handleConnectGoogle = async () => {
     setConnecting(true);
-    const res = await connectGoogleAccount(settings.googleAccountEmail);
-    updateSettings({ googleAccountConnected: true });
-    setConnecting(false);
-    addToast({
-      title: 'Google account connected',
-      description: `Connected as ${res.email}`,
-      variant: 'success',
-    });
+    try {
+      if (useHuddleStore.getState().isAuthenticated) {
+        const res = await getGoogleConnectUrl();
+        window.open(res.authorization_url, '_blank', 'noopener,noreferrer');
+        addToast({
+          title: 'Google OAuth opened',
+          description: 'Complete authorization in the opened tab.',
+          variant: 'info',
+        });
+        return;
+      }
+      const res = await connectGoogleAccount(settings.googleAccountEmail);
+      updateSettings({ googleAccountConnected: true });
+      addToast({
+        title: 'Google account connected (Demo)',
+        description: `Connected as ${res.email}`,
+        variant: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Google OAuth unavailable',
+        description: err instanceof Error ? err.message : 'Configure GOOGLE_CLIENT_ID in backend/.env',
+        variant: 'warning',
+      });
+    } finally {
+      setConnecting(false);
+    }
   };
 
   return (

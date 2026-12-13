@@ -13,6 +13,15 @@ import {
 } from 'lucide-react';
 import { useHuddleStore } from '@/lib/store';
 import { processMeetingAudio } from '@/lib/mock-api';
+import {
+  createMeeting,
+  getMeetingSummary,
+  getMeetingTranscript,
+  listReviewTasks,
+  recordConsent,
+  uploadMeetingAudio,
+} from '@/lib/api/meetings';
+import { mapBackendMeeting } from '@/lib/api/mappers';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Waveform } from './Waveform';
@@ -37,6 +46,9 @@ export function RecordTab({
 }) {
   const addMeeting = useHuddleStore((s) => s.addMeeting);
   const addToast = useHuddleStore((s) => s.addToast);
+  const isAuthenticated = useHuddleStore((s) => s.isAuthenticated);
+  const activeTeamId = useHuddleStore((s) => s.activeTeamId);
+  const hydrateFromBackend = useHuddleStore((s) => s.hydrateFromBackend);
 
   const [mode, setMode] = useState<'offline' | 'online'>('offline');
   const [title, setTitle] = useState('New Meeting');
@@ -57,8 +69,60 @@ export function RecordTab({
     return () => clearInterval(id);
   }, [recording]);
 
-  const runPipeline = async (opts: { title: string; sampleName?: string }) => {
+  const runPipeline = async (opts: { title: string; sampleName?: string; file?: Blob; filename?: string }) => {
     setPipelineStep(0);
+
+    if (isAuthenticated && activeTeamId) {
+      try {
+        const langCode = language.includes('Kannada') ? 'kn-en' : 'en';
+        const createdMtg = await createMeeting({
+          team_id: activeTeamId,
+          title: opts.title,
+          meeting_type: mode === 'online' ? 'ONLINE' : 'OFFLINE',
+          source: 'MANUAL_UPLOAD',
+          language: langCode,
+        });
+        await recordConsent(createdMtg.id, 'GRANTED');
+        setPipelineStep(1);
+
+        const audioBlob =
+          opts.file ||
+          new Blob([new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69])], { type: 'audio/wav' });
+        await uploadMeetingAudio(createdMtg.id, audioBlob, opts.filename || 'recording.wav', true);
+        setPipelineStep(2);
+
+        const [trRes, sumRes, revTasks] = await Promise.all([
+          getMeetingTranscript(createdMtg.id),
+          getMeetingSummary(createdMtg.id),
+          listReviewTasks(createdMtg.id),
+        ]);
+        const mapped = mapBackendMeeting(
+          { ...createdMtg, summary: sumRes.summary, processing_status: 'REVIEW_REQUIRED' },
+          trRes.segments,
+          revTasks
+        );
+        addMeeting(mapped);
+        await hydrateFromBackend();
+        setPipelineStep(null);
+        setSeconds(0);
+        addToast({
+          title: 'Meeting processed on backend',
+          description: `${revTasks.length} action items extracted for review.`,
+          variant: 'success',
+        });
+        onMeetingCreated(createdMtg.id);
+        return;
+      } catch (err) {
+        setPipelineStep(null);
+        addToast({
+          title: 'Meeting processing failed',
+          description: err instanceof Error ? err.message : 'Backend error',
+          variant: 'error',
+        });
+        return;
+      }
+    }
+
     await new Promise((r) => setTimeout(r, 500));
     setPipelineStep(1);
     await new Promise((r) => setTimeout(r, 500));
@@ -118,7 +182,7 @@ export function RecordTab({
     if (!file) return;
     e.target.value = '';
     const cleanTitle = file.name.replace(/\.[^/.]+$/, '');
-    await runPipeline({ title: title === 'New Meeting' ? cleanTitle : title });
+    await runPipeline({ title: title === 'New Meeting' ? cleanTitle : title, file, filename: file.name });
   };
 
   const mm = String(Math.floor(seconds / 60)).padStart(2, '0');

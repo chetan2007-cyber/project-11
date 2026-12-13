@@ -20,6 +20,39 @@ import {
   UserSettings,
 } from './mock-data';
 import { getInitials } from './format';
+import { clearTokens, getAccessToken, getRefreshToken } from './api/client';
+import {
+  BackendUser,
+  getCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
+  updateMyProfile,
+} from './api/auth';
+import { createTeam, listTeamMembers, listTeams } from './api/teams';
+import {
+  confirmMeetingTasks,
+  getMeetingTranscript,
+  listMeetings,
+  listReviewTasks,
+  patchReviewTask,
+  rejectMeetingTasks,
+} from './api/meetings';
+import { completeTask, createTask, deleteTask, listTasks, updateTask } from './api/tasks';
+import {
+  BackendNotification,
+  listIntegrations,
+  listNotifications,
+  markNotificationRead,
+} from './api/notifications';
+import {
+  mapBackendMeeting,
+  mapBackendMember,
+  mapBackendTask,
+  mapMeetingToCalendarEvent,
+  mapPriorityToBackend,
+  mapTaskStatusToBackend,
+} from './api/mappers';
 
 export interface ToastItem {
   id: string;
@@ -40,6 +73,14 @@ export interface VoiceOverlayState {
 }
 
 interface HuddlePilotState {
+  // Backend Auth & Sync State
+  isAuthenticated: boolean;
+  authUser: BackendUser | null;
+  activeTeamId: string | null;
+  isSyncing: boolean;
+  notifications: BackendNotification[];
+
+  // UI / Domain State
   personaId: string;
   team: TeamMember[];
   tasks: Task[];
@@ -55,6 +96,19 @@ interface HuddlePilotState {
 
   setHasHydrated: (v: boolean) => void;
   setPersona: (id: string) => void;
+
+  // Backend Auth & Hydration
+  loginWithBackend: (email: string, password: string) => Promise<void>;
+  registerWithBackend: (payload: {
+    full_name: string;
+    email: string;
+    password: string;
+    preferred_language?: 'en' | 'kn';
+  }) => Promise<void>;
+  logoutFromBackend: () => Promise<void>;
+  hydrateFromBackend: () => Promise<void>;
+  refreshNotifications: () => Promise<void>;
+  markNotificationReadBackend: (id: string) => Promise<void>;
 
   // Tasks
   addTask: (task: Omit<Task, 'id'>) => Task;
@@ -97,6 +151,12 @@ interface HuddlePilotState {
 export const useHuddleStore = create<HuddlePilotState>()(
   persist(
     (set, get) => ({
+      isAuthenticated: false,
+      authUser: null,
+      activeTeamId: null,
+      isSyncing: false,
+      notifications: [],
+
       personaId: 'rahul',
       team: INITIAL_TEAM,
       tasks: INITIAL_TASKS,
@@ -118,24 +178,215 @@ export const useHuddleStore = create<HuddlePilotState>()(
       setHasHydrated: (v) => set({ hasHydrated: v }),
       setPersona: (id) => set({ personaId: id }),
 
+      loginWithBackend: async (email, password) => {
+        const res = await loginUser({ email, password });
+        set({ isAuthenticated: true, authUser: res.user, personaId: res.user.id });
+        await get().hydrateFromBackend();
+      },
+
+      registerWithBackend: async (payload) => {
+        const res = await registerUser(payload);
+        set({ isAuthenticated: true, authUser: res.user, personaId: res.user.id });
+        // Ensure user has at least one team
+        const teams = await listTeams();
+        if (teams.length === 0) {
+          await createTeam({ name: `${res.user.full_name.split(' ')[0]}'s Team`, organization_name: 'HuddlePilot' });
+        }
+        await get().hydrateFromBackend();
+      },
+
+      logoutFromBackend: async () => {
+        await logoutUser(getRefreshToken());
+        set({
+          isAuthenticated: false,
+          authUser: null,
+          activeTeamId: null,
+          notifications: [],
+          personaId: 'rahul',
+          team: INITIAL_TEAM,
+          tasks: INITIAL_TASKS,
+          meetings: INITIAL_MEETINGS,
+          events: INITIAL_EVENTS,
+        });
+      },
+
+      hydrateFromBackend: async () => {
+        if (!getAccessToken()) return;
+        set({ isSyncing: true });
+        try {
+          const user = await getCurrentUser();
+          let teams = await listTeams();
+          if (teams.length === 0) {
+            const created = await createTeam({
+              name: `${user.full_name.split(' ')[0]}'s Workspace`,
+              organization_name: 'HuddlePilot',
+            });
+            teams = [created];
+          }
+          const activeTeam = teams[0];
+
+          const [membersRaw, meetingsRes, tasksRes, notifsRes, integrations] = await Promise.all([
+            listTeamMembers(activeTeam.id),
+            listMeetings(activeTeam.id),
+            listTasks({ team_id: activeTeam.id }),
+            listNotifications(false),
+            listIntegrations().catch(() => []),
+          ]);
+
+          const mappedTeam = membersRaw.map(mapBackendMember);
+          const meetingTitleMap: Record<string, string> = {};
+          for (const m of meetingsRes.items) {
+            meetingTitleMap[m.id] = m.title;
+          }
+
+          // Fetch transcript & review tasks for up to 10 most recent meetings
+          const detailedMeetings = await Promise.all(
+            meetingsRes.items.slice(0, 10).map(async (m) => {
+              const [trRes, revTasks] = await Promise.all([
+                getMeetingTranscript(m.id).catch(() => ({ segments: [] })),
+                listReviewTasks(m.id).catch(() => []),
+              ]);
+              return mapBackendMeeting(m, trRes.segments, revTasks);
+            })
+          );
+
+          const mappedTasks = tasksRes.items
+            .filter((t) => t.review_status === 'APPROVED' && t.status !== 'CANCELLED')
+            .map((t) => mapBackendTask(t, meetingTitleMap));
+
+          const meetingEvents = meetingsRes.items
+            .map(mapMeetingToCalendarEvent)
+            .filter((e): e is CalendarEvent => e !== null);
+
+          const googleInt = integrations.find((i) => i.provider === 'GOOGLE');
+
+          set((s) => ({
+            isAuthenticated: true,
+            authUser: user,
+            activeTeamId: activeTeam.id,
+            personaId: user.id,
+            team: mappedTeam,
+            meetings: detailedMeetings,
+            tasks: mappedTasks,
+            events: meetingEvents,
+            notifications: notifsRes.items,
+            settings: {
+              ...s.settings,
+              timezone: user.timezone || s.settings.timezone,
+              preferredLanguage: user.preferred_language === 'kn' ? 'kn-IN' : 'en-IN',
+              googleAccountConnected: Boolean(googleInt && googleInt.connection_status === 'CONNECTED'),
+              googleAccountEmail: googleInt?.external_account_email || user.email,
+            },
+          }));
+        } catch {
+          clearTokens();
+          set({ isAuthenticated: false, authUser: null });
+        } finally {
+          set({ isSyncing: false });
+        }
+      },
+
+      refreshNotifications: async () => {
+        if (!get().isAuthenticated) return;
+        try {
+          const res = await listNotifications(false);
+          set({ notifications: res.items });
+        } catch {
+          // ignore
+        }
+      },
+
+      markNotificationReadBackend: async (id) => {
+        if (!get().isAuthenticated) return;
+        try {
+          await markNotificationRead(id);
+          set((s) => ({
+            notifications: s.notifications.map((n) =>
+              n.id === id ? { ...n, read_at: new Date().toISOString() } : n
+            ),
+          }));
+        } catch {
+          // ignore
+        }
+      },
+
       addTask: (taskData) => {
-        const newTask: Task = {
-          ...taskData,
-          id: `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        };
+        const tempId = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const newTask: Task = { ...taskData, id: tempId };
         set((s) => ({ tasks: [newTask, ...s.tasks] }));
+
+        const { isAuthenticated, activeTeamId } = get();
+        if (isAuthenticated && activeTeamId) {
+          createTask({
+            team_id: activeTeamId,
+            title: taskData.title,
+            description: taskData.description,
+            primary_assignee_id: taskData.assigneeId,
+            priority: mapPriorityToBackend(taskData.priority),
+            deadline: taskData.deadline,
+            estimated_duration: taskData.durationMinutes,
+          })
+            .then((created) => {
+              const mapped = mapBackendTask(created);
+              set((s) => ({
+                tasks: s.tasks.map((t) => (t.id === tempId ? mapped : t)),
+              }));
+            })
+            .catch(() => {
+              get().addToast({ title: 'Failed to save task to backend', variant: 'error' });
+            });
+        }
         return newTask;
       },
 
-      updateTask: (id, patch) =>
+      updateTask: (id, patch) => {
         set((s) => ({
           tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-        })),
+        }));
+
+        const { isAuthenticated } = get();
+        if (isAuthenticated && !id.startsWith('t-')) {
+          if (patch.status === 'completed') {
+            completeTask(id)
+              .then((res) => {
+                if (res.unlocked_tasks.length > 0) {
+                  get().addToast({
+                    title: `${res.unlocked_tasks.length} dependent task(s) unlocked`,
+                    variant: 'info',
+                  });
+                  get().hydrateFromBackend();
+                }
+              })
+              .catch(() => {
+                get().addToast({ title: 'Could not complete task (may be blocked)', variant: 'error' });
+                get().hydrateFromBackend();
+              });
+          } else {
+            const backendPatch: Record<string, unknown> = {};
+            if (patch.title !== undefined) backendPatch.title = patch.title;
+            if (patch.description !== undefined) backendPatch.description = patch.description;
+            if (patch.priority !== undefined) backendPatch.priority = mapPriorityToBackend(patch.priority);
+            if (patch.deadline !== undefined) backendPatch.deadline = patch.deadline;
+            if (patch.status !== undefined) backendPatch.status = mapTaskStatusToBackend(patch.status);
+            if (Object.keys(backendPatch).length > 0) {
+              updateTask(id, backendPatch).catch(() => {
+                get().addToast({ title: 'Failed to update task on backend', variant: 'error' });
+              });
+            }
+          }
+        }
+      },
 
       deleteTask: (id) => {
         const existing = get().tasks.find((t) => t.id === id);
         if (!existing) return undefined;
         set((s) => ({ tasks: s.tasks.filter((t) => t.id !== id) }));
+        if (get().isAuthenticated && !id.startsWith('t-')) {
+          deleteTask(id).catch(() => {
+            get().addToast({ title: 'Delete failed (requires Team Lead / Admin role)', variant: 'error' });
+            get().hydrateFromBackend();
+          });
+        }
         return existing;
       },
 
@@ -147,13 +398,13 @@ export const useHuddleStore = create<HuddlePilotState>()(
       addMeeting: (meetingData) => {
         const newMeeting: Meeting = {
           ...meetingData,
-          id: `m-${Date.now()}`,
+          id: (meetingData as { id?: string }).id || `m-${Date.now()}`,
         };
         set((s) => ({ meetings: [newMeeting, ...s.meetings] }));
         return newMeeting;
       },
 
-      updateExtractedTask: (meetingId, taskId, patch) =>
+      updateExtractedTask: (meetingId, taskId, patch) => {
         set((s) => ({
           meetings: s.meetings.map((m) =>
             m.id === meetingId
@@ -165,12 +416,28 @@ export const useHuddleStore = create<HuddlePilotState>()(
                 }
               : m
           ),
-        })),
+        }));
+        if (get().isAuthenticated && !meetingId.startsWith('m-')) {
+          const backendPatch: Record<string, unknown> = {};
+          if (patch.title !== undefined) backendPatch.title = patch.title;
+          if (patch.assigneeId !== undefined) backendPatch.primary_assignee_id = patch.assigneeId;
+          if (patch.deadline !== undefined) backendPatch.deadline = patch.deadline;
+          if (patch.priority !== undefined) backendPatch.priority = mapPriorityToBackend(patch.priority);
+          patchReviewTask(meetingId, taskId, backendPatch).catch(() => {});
+        }
+      },
 
       confirmExtractedTask: (meetingId, taskId) => {
         const meeting = get().meetings.find((m) => m.id === meetingId);
         const et = meeting?.extractedTasks.find((t) => t.id === taskId);
         if (!meeting || !et || et.status === 'confirmed') return;
+
+        if (get().isAuthenticated && !meetingId.startsWith('m-')) {
+          confirmMeetingTasks(meetingId, [taskId])
+            .then(() => get().hydrateFromBackend())
+            .catch(() => get().addToast({ title: 'Failed to confirm task on backend', variant: 'error' }));
+          return;
+        }
 
         get().addTask({
           title: et.title,
@@ -196,7 +463,7 @@ export const useHuddleStore = create<HuddlePilotState>()(
         }));
       },
 
-      discardExtractedTask: (meetingId, taskId) =>
+      discardExtractedTask: (meetingId, taskId) => {
         set((s) => ({
           meetings: s.meetings.map((m) =>
             m.id === meetingId
@@ -208,11 +475,24 @@ export const useHuddleStore = create<HuddlePilotState>()(
                 }
               : m
           ),
-        })),
+        }));
+        if (get().isAuthenticated && !meetingId.startsWith('m-')) {
+          rejectMeetingTasks(meetingId, [taskId]).catch(() => {});
+        }
+      },
 
       confirmAllMeetingTasks: (meetingId) => {
         const meeting = get().meetings.find((m) => m.id === meetingId);
         if (!meeting) return;
+        const pendingIds = meeting.extractedTasks.filter((et) => et.status === 'pending').map((et) => et.id);
+
+        if (get().isAuthenticated && !meetingId.startsWith('m-') && pendingIds.length > 0) {
+          confirmMeetingTasks(meetingId, pendingIds)
+            .then(() => get().hydrateFromBackend())
+            .catch(() => get().addToast({ title: 'Failed to confirm meeting tasks', variant: 'error' }));
+          return;
+        }
+
         for (const et of meeting.extractedTasks) {
           if (et.status === 'pending') {
             get().addTask({
@@ -290,10 +570,21 @@ export const useHuddleStore = create<HuddlePilotState>()(
           ),
         })),
 
-      updateSettings: (patch) =>
+      updateSettings: (patch) => {
         set((s) => ({
           settings: { ...s.settings, ...patch },
-        })),
+        }));
+        if (get().isAuthenticated) {
+          const backendPatch: Record<string, unknown> = {};
+          if (patch.timezone) backendPatch.timezone = patch.timezone;
+          if (patch.preferredLanguage) {
+            backendPatch.preferred_language = patch.preferredLanguage.startsWith('kn') ? 'kn' : 'en';
+          }
+          if (Object.keys(backendPatch).length > 0) {
+            updateMyProfile(backendPatch).catch(() => {});
+          }
+        }
+      },
 
       addMessage: (msg) => {
         const newMsg: ChatMessage = {

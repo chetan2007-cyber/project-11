@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useHuddleStore } from '@/lib/store';
 import { evaluateAssistantCommand } from '@/lib/assistant-rules';
+import { sendVoiceCommand } from '@/lib/api/voice';
 import { speakText } from '@/hooks/useSpeech';
 import { Card } from '@/components/ui/Card';
 import { MessageBubble } from './MessageBubble';
@@ -21,6 +22,8 @@ export function ChatCard() {
   const addMessage = useHuddleStore((s) => s.addMessage);
   const addEvent = useHuddleStore((s) => s.addEvent);
   const addTask = useHuddleStore((s) => s.addTask);
+  const isAuthenticated = useHuddleStore((s) => s.isAuthenticated);
+  const hydrateFromBackend = useHuddleStore((s) => s.hydrateFromBackend);
 
   const [language, setLanguage] = useState('Auto Detect (EN / KN / HI / TA / TE)');
   const [typing, setTyping] = useState(false);
@@ -34,13 +37,39 @@ export function ChatCard() {
     }
   }, [messages, typing]);
 
-  const sendCommand = (text: string) => {
+  const sendCommand = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
 
     addMessage({ role: 'user', content: trimmed });
     setComposerDraft('');
     setTyping(true);
+
+    if (isAuthenticated) {
+      try {
+        const langHint = language === 'Kannada' ? 'kn' : language === 'English' ? 'en' : undefined;
+        const res = await sendVoiceCommand({ text: trimmed, language: langHint });
+        addMessage({
+          role: 'assistant',
+          content: res.response_text,
+          language: res.language === 'kn' ? 'kn-IN' : 'en-IN',
+        });
+        if (['COMPLETE_TASK', 'SCHEDULE_MEETING', 'ADD_REMINDER'].includes(res.intent)) {
+          await hydrateFromBackend();
+        }
+        if (settings.enableSpokenReminders) {
+          speakText(res.response_text, res.language === 'kn' ? 'kn-IN' : 'en-IN', settings.voiceVolume);
+        }
+      } catch (err) {
+        addMessage({
+          role: 'assistant',
+          content: err instanceof Error ? err.message : 'Unable to process command on backend.',
+        });
+      } finally {
+        setTyping(false);
+      }
+      return;
+    }
 
     setTimeout(() => {
       const result = evaluateAssistantCommand(trimmed, {
