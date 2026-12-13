@@ -35,15 +35,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 # Simple in-memory sliding-window rate limiter (per IP) for single-instance protection;
 # in multi-instance deployments, back with Redis or API gateway rate limiting.
 _RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
@@ -81,6 +72,16 @@ async def request_context_and_rate_limit(request: Request, call_next):
         return response
     finally:
         request_id_ctx.reset(token)
+
+
+# CORS registered last so it wraps all responses including error responses
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 register_exception_handlers(app)

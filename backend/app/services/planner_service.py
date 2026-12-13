@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,10 @@ from app.utils.datetime_utils import (
     utc_now,
     week_bounds_utc,
 )
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 class PlannerService:
@@ -51,29 +55,36 @@ class PlannerService:
 
         for t in all_tasks:
             t_dict = TaskResponse.model_validate(t).model_dump(mode="json")
+            comp_at = _ensure_utc(t.completed_at) if t.completed_at else None
+            deadline_dt = _ensure_utc(t.deadline) if t.deadline else None
+            sched_start = _ensure_utc(t.scheduled_start) if t.scheduled_start else None
+
             if t.status == TaskStatus.BLOCKED.value:
                 blocked_tasks.append(t_dict)
                 continue
             if t.status == TaskStatus.COMPLETED.value:
-                if t.completed_at and day_start_utc <= t.completed_at <= day_end_utc:
+                if comp_at and day_start_utc <= comp_at <= day_end_utc:
                     todays_tasks.append(t_dict)
                 continue
 
-            if t.deadline and t.deadline < now and t.deadline < day_start_utc:
+            if deadline_dt and deadline_dt < now and deadline_dt < day_start_utc:
                 overdue_tasks.append(t_dict)
             elif (
-                (t.scheduled_start and day_start_utc <= t.scheduled_start <= day_end_utc)
-                or (t.deadline and day_start_utc <= t.deadline <= day_end_utc)
-                or (t.scheduled_start is None and t.deadline is None)
+                (sched_start and day_start_utc <= sched_start <= day_end_utc)
+                or (deadline_dt and day_start_utc <= deadline_dt <= day_end_utc)
+                or (sched_start is None and deadline_dt is None)
             ):
                 todays_tasks.append(t_dict)
 
         busy_intervals: list[tuple[datetime, datetime]] = [
-            (e.start_time, e.end_time) for e in events
+            (_ensure_utc(e.start_time), _ensure_utc(e.end_time)) for e in events
         ]
         for t in all_tasks:
-            if t.scheduled_start and t.scheduled_end and t.scheduled_start < logoff_utc and t.scheduled_end > shift_start_utc:
-                busy_intervals.append((t.scheduled_start, t.scheduled_end))
+            if t.scheduled_start and t.scheduled_end:
+                ss = _ensure_utc(t.scheduled_start)
+                se = _ensure_utc(t.scheduled_end)
+                if ss < logoff_utc and se > shift_start_utc:
+                    busy_intervals.append((ss, se))
 
         slots = self._compute_free_slots(shift_start_utc, logoff_utc, busy_intervals)
         total_avail = sum(s.duration_minutes for s in slots)

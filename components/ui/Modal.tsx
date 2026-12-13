@@ -34,8 +34,8 @@ export function Modal({
       aria-modal="true"
       aria-label={title}
     >
-      <div className={`bg-white rounded-xl border border-[#E2E8F0] shadow-xl w-full ${maxWidth} overflow-hidden animate-page-enter`}>
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E8F0]">
+      <div className={`bg-white rounded-xl border border-[#E2E8F0] shadow-xl w-full ${maxWidth} max-h-[90vh] flex flex-col overflow-hidden animate-page-enter`}>
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E8F0] shrink-0">
           <h2 className="text-[18px] font-semibold text-[#0F172A]">{title}</h2>
           <button
             type="button"
@@ -46,7 +46,7 @@ export function Modal({
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="p-6">{children}</div>
+        <div className="p-6 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

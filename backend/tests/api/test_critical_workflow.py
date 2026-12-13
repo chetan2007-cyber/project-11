@@ -190,6 +190,15 @@ async def test_complete_end_to_end_meeting_to_planner_and_voice_workflow(client:
     assert voice_kn.json()["data"]["intent"] == "QUERY_SCHEDULE"
     assert voice_kn.json()["data"]["language"] == "kn"
 
+    # Regression: voice schedule query after user has a completed task (tests completed_at tz comparison)
+    voice_en_after_complete = await client.post(
+        "/api/v1/voice/command",
+        headers=lead_headers,
+        json={"text": "Hey Pilot, what are my tasks today?"},
+    )
+    assert voice_en_after_complete.status_code == 200
+    assert voice_en_after_complete.json()["data"]["intent"] == "QUERY_SCHEDULE"
+
 
 @pytest.mark.asyncio
 async def test_collaborative_task_completion(client: AsyncClient):
